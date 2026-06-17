@@ -4,7 +4,7 @@ import { Bot, GrammyError, HttpError } from "grammy";
 import { Agent, setGlobalDispatcher } from 'undici';
 import { HandlerRegistry } from "./handlers/index";
 import { GeminiLlmService } from "./services/llm.service";
-import { OllamaLlmService } from "./services/ollama.service";
+import { LocalLlmService } from "./services/local-llm.service";
 import type { LlmService } from "./services/llm.service";
 import { HttpParserService } from "./services/parser.service";
 import { OpenWeatherService } from "./services/weather.service";
@@ -45,8 +45,8 @@ export class VoxLogisBot {
     if (host) {
       const baseUrl = host.startsWith("http") ? host : `http://${host}`;
       const model = process.env["LLM"]?.trim() ?? "gemma4";
-      console.error(`[LLM] Ollama: ${baseUrl}, model: ${model}`);
-      return new OllamaLlmService(baseUrl, model);
+      console.error(`[LLM] Local (OpenAI-compat): ${baseUrl}, model: ${model || "server-default"}`);
+      return new LocalLlmService(baseUrl, model);
     }
     const geminiKey = VoxLogisBot.requireEnv("GEMINI_API_KEY");
     console.error("[LLM] Gemini API");

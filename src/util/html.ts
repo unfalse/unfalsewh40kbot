@@ -1,3 +1,5 @@
+const THINKING_BLOCK = /<think>[\s\S]*?<\/think>/gi;
+
 const BLOCK_TAGS = /\s*<\/?(p|div|section|article|header|footer|h[1-6]|ul|ol|li)(\s[^>]*)?\/?>\s*/gi;
 const BR_TAGS = /\s*<br\s*\/?>\s*/gi;
 const INLINE_STRIP = /<\/?(span|font|figure|img|table|thead|tbody|tr|td|th|caption|mark|small|sub|sup|abbr|cite|q|var|kbd|samp|ruby|rt|rp)(\s[^>]*)?\/?>/gi;
@@ -33,6 +35,14 @@ function balanceTags(text: string): string {
     return ""; // mismatched closing tag — drop it
   });
   return result + stack.reverse().map((t) => `</${t}>`).join("");
+}
+
+/**
+ * Removes <think>...</think> chain-of-thought blocks emitted by models like Qwen3.
+ * Must be called before sanitizeTelegramHtml so balanceTags doesn't leak inner content.
+ */
+export function stripThinkingTags(text: string): string {
+  return text.replace(THINKING_BLOCK, "").trim();
 }
 
 /**

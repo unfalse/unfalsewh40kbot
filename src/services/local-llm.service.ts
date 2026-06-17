@@ -1,5 +1,5 @@
 import { messages, t } from "../config/messages";
-import { sanitizeTelegramHtml } from "../util/html";
+import { sanitizeTelegramHtml, stripThinkingTags } from "../util/html";
 import { Semaphore } from "../util/semaphore";
 import type { Language } from "./preferences.service";
 import type { LlmService, PersonaContext } from "./llm.service";
@@ -8,19 +8,26 @@ import {
   LANG_INSTRUCTION,
   LENGTH_INSTRUCTION,
   MAX_CONTENT_CHARS,
+  TOKENS,
   systemPromptFor,
   userInstructionFor,
 } from "./llm.service";
 
-const ollamaSemaphore = new Semaphore(
+const localLlmSemaphore = new Semaphore(
   parseInt(process.env["LLM_CONCURRENCY"] ?? "", 10) || 1,
 );
 
-interface OllamaResponse {
+// budget_tokens: 0 disables chain-of-thought for Qwen3 and similar models on llama-server.
+// Not set by default — thinking tags are stripped post-hoc by stripThinkingTags instead.
+const thinkingBudget = parseInt(process.env["LLM_THINKING_BUDGET"] ?? "", 10);
+const thinkingDisabled = !isNaN(thinkingBudget) && thinkingBudget === 0;
+const thinkingParams = isNaN(thinkingBudget) ? {} : { budget_tokens: thinkingBudget };
+
+interface OpenAIResponse {
   choices?: Array<{ message?: { content?: string } }>;
 }
 
-export class OllamaLlmService implements LlmService {
+export class LocalLlmService implements LlmService {
   private readonly baseUrl: string;
   private readonly model: string;
 
@@ -43,23 +50,25 @@ export class OllamaLlmService implements LlmService {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model: this.model,
+        // max_tokens передаём только когда thinking отключён: при включённом thinking
+        // лимит съедает бюджет на <think>-блок и оставляет пустой content.
+        ...(thinkingDisabled ? { max_tokens: TOKENS[contextType] } : {}),
+        ...thinkingParams,
         messages: [
           { role: "system", content: systemPart },
           ...history.map((m) => ({ role: m.role, content: m.content })),
           { role: "user", content: `${instruction}\n\n---\n${content}` },
         ],
-        // max_tokens не передаём: для thinking-моделей (gemma4) жёсткий лимит
-        // съедает весь бюджет на «думалку» и оставляет пустой content.
-        // Длину ответа контролирует системный промпт («один абзац»).
       }),
     });
 
     if (!response.ok) {
-      throw new Error(`ollama_http_${response.status}`);
+      throw new Error(`local_llm_http_${response.status}`);
     }
 
-    const data = (await response.json()) as OllamaResponse;
-    const text = data.choices?.[0]?.message?.content?.trim();
+    const data = (await response.json()) as OpenAIResponse;
+    const raw = data.choices?.[0]?.message?.content;
+    const text = raw ? stripThinkingTags(raw).trim() : undefined;
     if (!text) throw new Error("empty_completion");
     return sanitizeTelegramHtml(text);
   }
@@ -77,10 +86,12 @@ export class OllamaLlmService implements LlmService {
 
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        return await ollamaSemaphore.run(() => this.callModel(truncated, contextType, language, history));
+        return await localLlmSemaphore.run(() =>
+          this.callModel(truncated, contextType, language, history),
+        );
       } catch (err) {
         const reason = err instanceof Error ? err.message : "unknown";
-        console.error(`[OllamaLlmService] error (${contextType}, attempt ${attempt + 1}):`, reason);
+        console.error(`[LocalLlmService] error (${contextType}, attempt ${attempt + 1}):`, reason);
 
         if (contextType === "error") return t(messages.llm.fallback_error, language);
 
